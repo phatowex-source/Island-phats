@@ -1,0 +1,493 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Chuan bi Android SDK
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-34" "build-tools;34.0.0" || true
+      - name: Tao project
+        run: |
+          D=island-app
+          J=$D/app/src/main/java/com/example/island
+          mkdir -p $J
+          cat > $D/settings.gradle <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "IslandApp"
+          include ':app'
+          EOF
+          cat > $D/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+          }
+          EOF
+          cat > $D/gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          EOF
+          cat > $D/app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+          }
+          android {
+              namespace 'com.example.island'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.example.island'
+                  minSdk 26
+                  targetSdk 27
+                  versionCode 1
+                  versionName '1.0'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          tasks.withType(JavaCompile).configureEach {
+              options.encoding = 'UTF-8'
+          }
+          EOF
+          cat > $D/app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <application
+                  android:label="Island"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".IslandService" android:exported="false" />
+                  <service
+                      android:name=".NotifListener"
+                      android:exported="true"
+                      android:label="Island"
+                      android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.service.notification.NotificationListenerService" />
+                      </intent-filter>
+                  </service>
+              </application>
+          </manifest>
+          EOF
+          cat > $J/MainActivity.java <<'EOF'
+          package com.example.island;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.util.TypedValue;
+          import android.view.View;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.SeekBar;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          public class MainActivity extends Activity {
+              private SharedPreferences sp;
+
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  sp = getSharedPreferences("island", MODE_PRIVATE);
+                  ScrollView sv = new ScrollView(this);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(dp(20), dp(40), dp(20), dp(20));
+                  sv.addView(root);
+                  setContentView(sv);
+
+                  TextView title = new TextView(this);
+                  title.setText("Island cho Android 8.1");
+                  title.setTextSize(22);
+                  root.addView(title);
+
+                  root.addView(btn("1. Cấp quyền hiển thị trên ứng dụng khác", v ->
+                      startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                          Uri.parse("package:" + getPackageName())))));
+                  root.addView(btn("2. Cấp quyền đọc thông báo", v ->
+                      startActivity(new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))));
+                  root.addView(btn("3. Bật Island", v -> {
+                      if (!Settings.canDrawOverlays(this)) {
+                          toast("Chưa cấp quyền ở bước 1");
+                          return;
+                      }
+                      startForegroundService(new Intent(this, IslandService.class));
+                  }));
+                  root.addView(btn("Tắt Island", v -> stopService(new Intent(this, IslandService.class))));
+                  root.addView(btn("Thử hiệu ứng", v -> {
+                      Intent i = new Intent(IslandService.ACTION_SHOW);
+                      i.setPackage(getPackageName());
+                      i.putExtra("title", "Xin chào");
+                      i.putExtra("text", "Đây là thông báo thử");
+                      sendBroadcast(i);
+                  }));
+
+                  root.addView(label("Vị trí từ trên xuống"));
+                  root.addView(seek("y", 0, 120, 8));
+                  root.addView(label("Độ rộng viên thuốc"));
+                  root.addView(seek("w", 60, 200, 110));
+              }
+
+              private Button btn(String t, View.OnClickListener l) {
+                  Button x = new Button(this);
+                  x.setText(t);
+                  x.setAllCaps(false);
+                  x.setOnClickListener(l);
+                  return x;
+              }
+
+              private TextView label(String t) {
+                  TextView x = new TextView(this);
+                  x.setText(t);
+                  x.setPadding(0, dp(16), 0, 0);
+                  return x;
+              }
+
+              private SeekBar seek(final String key, final int min, int max, int def) {
+                  SeekBar s = new SeekBar(this);
+                  s.setMax(max - min);
+                  s.setProgress(sp.getInt(key, def) - min);
+                  s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                      @Override
+                      public void onProgressChanged(SeekBar sb, int p, boolean user) {
+                          sp.edit().putInt(key, p + min).apply();
+                          Intent i = new Intent(IslandService.ACTION_RELOAD);
+                          i.setPackage(getPackageName());
+                          sendBroadcast(i);
+                      }
+                      @Override public void onStartTrackingTouch(SeekBar sb) {}
+                      @Override public void onStopTrackingTouch(SeekBar sb) {}
+                  });
+                  return s;
+              }
+
+              private void toast(String t) {
+                  Toast.makeText(this, t, Toast.LENGTH_LONG).show();
+              }
+
+              private int dp(float v) {
+                  return Math.round(TypedValue.applyDimension(
+                      TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
+              }
+          }
+          EOF
+          cat > $J/NotifListener.java <<'EOF'
+          package com.example.island;
+
+          import android.app.Notification;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.os.Bundle;
+          import android.service.notification.NotificationListenerService;
+          import android.service.notification.StatusBarNotification;
+
+          public class NotifListener extends NotificationListenerService {
+              @Override
+              public void onNotificationPosted(StatusBarNotification sbn) {
+                  try {
+                      if (sbn.getPackageName().equals(getPackageName())) return;
+                      Notification n = sbn.getNotification();
+                      if ((n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
+                      Bundle e = n.extras;
+                      CharSequence t = e.getCharSequence(Notification.EXTRA_TITLE);
+                      CharSequence x = e.getCharSequence(Notification.EXTRA_TEXT);
+                      if (t == null && x == null) return;
+
+                      String label = sbn.getPackageName();
+                      try {
+                          PackageManager pm = getPackageManager();
+                          label = pm.getApplicationLabel(
+                              pm.getApplicationInfo(sbn.getPackageName(), 0)).toString();
+                      } catch (Exception ignored) {}
+
+                      long dur = Notification.CATEGORY_CALL.equals(n.category) ? 10000L : 4000L;
+                      Intent i = new Intent(IslandService.ACTION_SHOW);
+                      i.setPackage(getPackageName());
+                      i.putExtra("title", label + (t != null ? " · " + t : ""));
+                      i.putExtra("text", x != null ? x.toString() : "");
+                      i.putExtra("dur", dur);
+                      sendBroadcast(i);
+                  } catch (Exception ignored) {}
+              }
+          }
+          EOF
+          cat > $J/IslandService.java <<'EOF'
+          package com.example.island;
+
+          import android.animation.Animator;
+          import android.animation.AnimatorListenerAdapter;
+          import android.animation.ValueAnimator;
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.Service;
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.IntentFilter;
+          import android.content.SharedPreferences;
+          import android.graphics.Color;
+          import android.graphics.PixelFormat;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.Handler;
+          import android.os.IBinder;
+          import android.os.Looper;
+          import android.text.TextUtils;
+          import android.util.TypedValue;
+          import android.view.Gravity;
+          import android.view.WindowManager;
+          import android.view.animation.Interpolator;
+          import android.widget.FrameLayout;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+
+          public class IslandService extends Service {
+              public static final String ACTION_SHOW = "com.example.island.SHOW";
+              public static final String ACTION_RELOAD = "com.example.island.RELOAD";
+
+              private WindowManager wm;
+              private FrameLayout root;
+              private LinearLayout pill;
+              private TextView titleView, textView;
+              private GradientDrawable bg;
+              private WindowManager.LayoutParams wlp;
+              private final Handler handler = new Handler(Looper.getMainLooper());
+              private ValueAnimator anim;
+              private boolean attached = false;
+              private float f = 0f;
+              private int cw, ch, ew, eh, ty;
+
+              private final Runnable collapse = new Runnable() {
+                  @Override public void run() { animateTo(0f); }
+              };
+
+              private final BroadcastReceiver receiver = new BroadcastReceiver() {
+                  @Override
+                  public void onReceive(Context c, Intent i) {
+                      if (ACTION_RELOAD.equals(i.getAction())) {
+                          applySettings();
+                      } else if (ACTION_SHOW.equals(i.getAction())) {
+                          show(i.getStringExtra("title"), i.getStringExtra("text"),
+                              i.getLongExtra("dur", 4000L));
+                      }
+                  }
+              };
+
+              private static class SpringInterp implements Interpolator {
+                  @Override
+                  public float getInterpolation(float x) {
+                      return (float) (1.0 - Math.exp(-7.0 * x) * Math.cos(2.0 * Math.PI * 1.2 * x));
+                  }
+              }
+
+              @Override
+              public void onCreate() {
+                  super.onCreate();
+                  startForeground(1, buildNotification());
+                  wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+                  try {
+                      buildView();
+                  } catch (Exception e) {
+                      stopSelf();
+                      return;
+                  }
+                  IntentFilter fl = new IntentFilter();
+                  fl.addAction(ACTION_SHOW);
+                  fl.addAction(ACTION_RELOAD);
+                  registerReceiver(receiver, fl);
+              }
+
+              private Notification buildNotification() {
+                  NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                  NotificationChannel chan = new NotificationChannel(
+                      "island", "Island", NotificationManager.IMPORTANCE_MIN);
+                  nm.createNotificationChannel(chan);
+                  return new Notification.Builder(this, "island")
+                      .setContentTitle("Island đang chạy")
+                      .setSmallIcon(android.R.drawable.ic_dialog_info)
+                      .build();
+              }
+
+              private void buildView() {
+                  root = new FrameLayout(this);
+                  pill = new LinearLayout(this);
+                  pill.setOrientation(LinearLayout.VERTICAL);
+                  pill.setGravity(Gravity.CENTER_VERTICAL);
+                  pill.setPadding(dp(18), 0, dp(18), 0);
+                  bg = new GradientDrawable();
+                  bg.setColor(Color.BLACK);
+                  pill.setBackground(bg);
+
+                  titleView = new TextView(this);
+                  titleView.setTextColor(Color.WHITE);
+                  titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                  titleView.setTypeface(null, Typeface.BOLD);
+                  titleView.setSingleLine(true);
+                  titleView.setEllipsize(TextUtils.TruncateAt.END);
+
+                  textView = new TextView(this);
+                  textView.setTextColor(0xFFB0B0B0);
+                  textView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                  textView.setSingleLine(true);
+                  textView.setEllipsize(TextUtils.TruncateAt.END);
+
+                  pill.addView(titleView);
+                  pill.addView(textView);
+                  root.addView(pill, new FrameLayout.LayoutParams(1, 1));
+
+                  pill.setOnClickListener(v -> {
+                      if (f > 0.5f) {
+                          handler.removeCallbacks(collapse);
+                          animateTo(0f);
+                      }
+                  });
+
+                  wlp = new WindowManager.LayoutParams(
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                          | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                          | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                      PixelFormat.TRANSLUCENT);
+                  wlp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+
+                  applySettings();
+                  wm.addView(root, wlp);
+                  attached = true;
+                  render();
+              }
+
+              private void applySettings() {
+                  SharedPreferences sp = getSharedPreferences("island", MODE_PRIVATE);
+                  cw = dp(sp.getInt("w", 110));
+                  ch = dp(32);
+                  int sw = getResources().getDisplayMetrics().widthPixels;
+                  ew = Math.min(sw - dp(24), dp(340));
+                  eh = dp(76);
+                  ty = dp(sp.getInt("y", 8));
+                  wlp.y = ty;
+                  if (attached) {
+                      try { wm.updateViewLayout(root, wlp); } catch (Exception ignored) {}
+                      render();
+                  }
+              }
+
+              private void render() {
+                  int w = Math.max(dp(8), Math.round(cw + (ew - cw) * f));
+                  int h = Math.max(dp(8), Math.round(ch + (eh - ch) * f));
+                  FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) pill.getLayoutParams();
+                  p.width = w;
+                  p.height = h;
+                  pill.setLayoutParams(p);
+                  float cf = Math.max(0f, Math.min(1f, f));
+                  float r = Math.min(Math.min(w, h) / 2f, ch / 2f + (dp(30) - ch / 2f) * cf);
+                  bg.setCornerRadius(r);
+                  float a = Math.max(0f, Math.min(1f, (f - 0.45f) * 2.2f));
+                  titleView.setAlpha(a);
+                  textView.setAlpha(a);
+              }
+
+              private void animateTo(final float target) {
+                  if (anim != null) anim.cancel();
+                  final boolean[] cancelled = {false};
+                  anim = ValueAnimator.ofFloat(f, target);
+                  anim.setDuration(650);
+                  anim.setInterpolator(new SpringInterp());
+                  anim.addUpdateListener(a -> {
+                      f = (Float) a.getAnimatedValue();
+                      render();
+                  });
+                  anim.addListener(new AnimatorListenerAdapter() {
+                      @Override public void onAnimationCancel(Animator a) { cancelled[0] = true; }
+                      @Override public void onAnimationEnd(Animator a) {
+                          if (!cancelled[0]) {
+                              f = target;
+                              render();
+                          }
+                      }
+                  });
+                  anim.start();
+              }
+
+              private void show(String title, String text, long dur) {
+                  titleView.setText(title == null ? "" : title);
+                  textView.setText(text == null ? "" : text);
+                  handler.removeCallbacks(collapse);
+                  animateTo(1f);
+                  handler.postDelayed(collapse, dur);
+              }
+
+              private int dp(float v) {
+                  return Math.round(TypedValue.applyDimension(
+                      TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
+              }
+
+              @Override
+              public int onStartCommand(Intent intent, int flags, int startId) {
+                  return START_STICKY;
+              }
+
+              @Override
+              public IBinder onBind(Intent intent) {
+                  return null;
+              }
+
+              @Override
+              public void onDestroy() {
+                  handler.removeCallbacksAndMessages(null);
+                  if (anim != null) anim.cancel();
+                  try { unregisterReceiver(receiver); } catch (Exception ignored) {}
+                  if (attached) {
+                      try { wm.removeView(root); } catch (Exception ignored) {}
+                  }
+                  super.onDestroy();
+              }
+          }
+          EOF
+      - name: Build
+        working-directory: island-app
+        run: gradle assembleDebug --no-daemon --stacktrace
+      - name: Luu APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: island-apk
+          path: island-app/app/build/outputs/apk/debug/app-debug.apk
+      - name: Tao Release de tai APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v${{ github.run_number }}" island-app/app/build/outputs/apk/debug/app-debug.apk \
+            --title "Island v${{ github.run_number }}" \
+            --notes "Tai file app-debug.apk ve cai dat" \
+            --target "${{ github.sha }}"
